@@ -1,0 +1,23 @@
+{
+  "name": "@sociovate/samvaad",
+  "version": "1.0.0",
+  "description": "Samvaad — speech-to-intent SDK for React Native and Web apps",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./web": "./src/VoiceButton.web.js",
+    "./native": "./src/VoiceButton.native.js"
+  },
+  "scripts": {
+    "test": "echo \"no tests yet\""
+  },
+  "peerDependencies": {
+    "react": ">=16.0.0",
+    "react-native": ">=0.60"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true },
+    "react-native": { "optional": true }
+  },
+  "devDependencies": {}
+}
