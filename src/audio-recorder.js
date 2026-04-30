@@ -2,6 +2,46 @@
 
 const { createErrorObject } = require('./utils');
 
+// Encode an AudioBuffer as a 16kHz mono WAV Blob.
+// getChannelData() is read-only — never modify it in-place.
+function encodeWav(audioBuffer) {
+  const TARGET_RATE = 16000;
+  const srcRate = audioBuffer.sampleRate;
+  const ratio = srcRate / TARGET_RATE;
+
+  // Read channels (read-only Float32Arrays)
+  const ch0 = audioBuffer.getChannelData(0);
+  const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
+
+  const numSamples = Math.ceil(audioBuffer.length / ratio);
+  const dataLen = numSamples * 2; // 16-bit PCM
+  const wavBuf = new ArrayBuffer(44 + dataLen);
+  const view = new DataView(wavBuf);
+
+  const ws = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); view.setUint32(4, 36 + dataLen, true);
+  ws(8, 'WAVE'); ws(12, 'fmt ');
+  view.setUint32(16, 16, true);   // chunk size
+  view.setUint16(20, 1, true);    // PCM
+  view.setUint16(22, 1, true);    // mono
+  view.setUint32(24, TARGET_RATE, true);
+  view.setUint32(28, TARGET_RATE * 2, true);
+  view.setUint16(32, 2, true);    // block align
+  view.setUint16(34, 16, true);   // bits per sample
+  ws(36, 'data'); view.setUint32(40, dataLen, true);
+
+  let off = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const src = Math.min(Math.round(i * ratio), ch0.length - 1);
+    // mix to mono without touching read-only array
+    const s = Math.max(-1, Math.min(1, ch1 ? (ch0[src] + ch1[src]) / 2 : ch0[src]));
+    view.setInt16(off, s < 0 ? s * 32768 : s * 32767, true);
+    off += 2;
+  }
+
+  return new Blob([wavBuf], { type: 'audio/wav' });
+}
+
 class AudioRecorder {
   constructor() {
     this._mediaRecorder = null;
@@ -29,38 +69,31 @@ class AudioRecorder {
     this._stream = stream;
     this._chunks = [];
 
-    // Set up analyser for waveform levels
-    if (typeof AudioContext !== 'undefined' || typeof webkitAudioContext !== 'undefined') {
-      try {
-        const AC = typeof AudioContext !== 'undefined' ? AudioContext : webkitAudioContext;
+    // Analyser for waveform level feedback
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
         this._audioCtx = new AC();
         this._analyser = this._audioCtx.createAnalyser();
         this._analyser.fftSize = 256;
-        const source = this._audioCtx.createMediaStreamSource(stream);
-        source.connect(this._analyser);
+        this._audioCtx.createMediaStreamSource(stream).connect(this._analyser);
         this._startLevelPolling(onLevelChange);
-      } catch (_) {
-        // non-fatal — waveform just won't animate
       }
-    }
+    } catch (_) {}
 
     const mimeType = this._getSupportedMimeType();
-    const options = mimeType ? { mimeType } : {};
-    this._mediaRecorder = new MediaRecorder(stream, options);
+    this._mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
     this._mediaRecorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) this._chunks.push(e.data);
     };
-
-    this._mediaRecorder.start(100); // collect in 100ms chunks
+    this._mediaRecorder.start(100);
     this._recording = true;
   }
 
   _getSupportedMimeType() {
-    const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg', 'audio/mp4'];
+    const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
     for (const t of types) {
-      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) {
-        return t;
-      }
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(t)) return t;
     }
     return '';
   }
@@ -73,45 +106,55 @@ class AudioRecorder {
       this._analyser.getByteFrequencyData(buf);
       let sum = 0;
       for (let i = 0; i < buf.length; i++) sum += buf[i];
-      const level = sum / (buf.length * 255);
-      onLevelChange(level);
+      onLevelChange(sum / (buf.length * 255));
       this._levelRaf = requestAnimationFrame(tick);
     };
     this._levelRaf = requestAnimationFrame(tick);
   }
 
   async stop() {
-    if (!this._recording) return new Blob([], { type: 'audio/webm' });
+    if (!this._recording) return new Blob([], { type: 'audio/wav' });
 
-    return new Promise((resolve) => {
+    // 1. Collect the raw webm blob from MediaRecorder
+    const rawBlob = await new Promise((resolve) => {
       this._mediaRecorder.onstop = () => {
-        const mimeType = this._mediaRecorder.mimeType || 'audio/webm';
-        const blob = new Blob(this._chunks, { type: mimeType });
-        this._cleanup();
-        resolve(blob);
+        const mime = this._mediaRecorder.mimeType || 'audio/webm';
+        resolve(new Blob(this._chunks, { type: mime }));
       };
       this._mediaRecorder.stop();
     });
+
+    this._cleanup();
+
+    // Guard: if the blob is empty the recording was too short
+    if (rawBlob.size < 1000) {
+      throw createErrorObject('AUDIO_ERROR', 'Recording too short — please speak for at least 1 second', null);
+    }
+
+    // 2. Decode + re-encode as 16 kHz mono WAV so FFmpeg on the server has no trouble
+    const arrayBuf = await rawBlob.arrayBuffer();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AC();
+    let decoded;
+    try {
+      decoded = await ctx.decodeAudioData(arrayBuf);
+    } catch (e) {
+      ctx.close();
+      throw createErrorObject('AUDIO_ERROR', 'Could not decode recorded audio', e);
+    }
+    ctx.close();
+    return encodeWav(decoded);
   }
 
   _cleanup() {
     this._recording = false;
     if (this._levelRaf) cancelAnimationFrame(this._levelRaf);
-    if (this._stream) {
-      this._stream.getTracks().forEach((t) => t.stop());
-      this._stream = null;
-    }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-      this._analyser = null;
-    }
+    if (this._stream) { this._stream.getTracks().forEach((t) => t.stop()); this._stream = null; }
+    if (this._audioCtx) { this._audioCtx.close().catch(() => {}); this._audioCtx = null; this._analyser = null; }
     this._chunks = [];
   }
 
-  isRecording() {
-    return this._recording;
-  }
+  isRecording() { return this._recording; }
 }
 
 module.exports = { AudioRecorder };

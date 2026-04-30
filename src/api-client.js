@@ -31,9 +31,17 @@ async function postAudioToAPI(audioData, schema, language, apiUrl, apiKey, hints
   const formData = new FormData();
 
   if (audioData instanceof Blob || audioData instanceof File) {
-    formData.append('audio', audioData, 'recording.webm');
+    // Web MediaRecorder blob
+    const ext = audioData.type && audioData.type.includes('wav') ? 'wav' : 'webm';
+    formData.append('audio', audioData, `recording.${ext}`);
+  } else if (typeof audioData === 'string' && audioData.startsWith('file://')) {
+    // React Native file URI (returned by expo-av recorder).
+    // RN's FormData accepts a { uri, name, type } object directly — no base64 needed.
+    const ext = audioData.split('.').pop().split('?')[0] || 'm4a';
+    const mime = ext === 'wav' ? 'audio/wav' : ext === 'mp4' ? 'audio/mp4' : 'audio/m4a';
+    formData.append('audio', { uri: audioData, name: `recording.${ext}`, type: mime });
   } else if (typeof audioData === 'string') {
-    // base64 string — convert to blob
+    // Fallback: treat as base64 (web only)
     try {
       const byteString = atob(audioData);
       const ab = new ArrayBuffer(byteString.length);

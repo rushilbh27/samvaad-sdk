@@ -2,6 +2,39 @@
 
 const { createErrorObject } = require('./utils');
 
+// expo-av v14+ moved constants into RecordingOptionsPresets.
+// We use the preset when available, fall back to explicit options for older versions.
+function buildRecordingOptions(Audio) {
+  const presets = Audio.RecordingOptionsPresets;
+  if (presets && presets.HIGH_QUALITY) {
+    // Merge HIGH_QUALITY preset with metering enabled
+    return { ...presets.HIGH_QUALITY, isMeteringEnabled: true };
+  }
+  // Explicit fallback (expo-av <14)
+  return {
+    isMeteringEnabled: true,
+    android: {
+      extension: '.m4a',
+      outputFormat: 2,   // MPEG_4
+      audioEncoder: 3,   // AAC
+      sampleRate: 44100,
+      numberOfChannels: 2,
+      bitRate: 128000,
+    },
+    ios: {
+      extension: '.caf',
+      audioQuality: 127, // MAX
+      sampleRate: 44100,
+      numberOfChannels: 2,
+      bitRate: 128000,
+      linearPCMBitDepth: 16,
+      linearPCMIsBigEndian: false,
+      linearPCMIsFloat: false,
+    },
+    web: {},
+  };
+}
+
 class RNAudioRecorder {
   constructor() {
     this._recording = null;
@@ -37,30 +70,10 @@ class RNAudioRecorder {
 
     const recording = new Audio.Recording();
     try {
-      await recording.prepareToRecordAsync({
-        android: {
-          extension: '.wav',
-          outputFormat: Audio.RECORDING_OPTION_ANDROID_OUTPUT_FORMAT_DEFAULT,
-          audioEncoder: Audio.RECORDING_OPTION_ANDROID_AUDIO_ENCODER_DEFAULT,
-          sampleRate: 16000,
-          numberOfChannels: 1,
-          bitRate: 128000,
-        },
-        ios: {
-          extension: '.wav',
-          outputFormat: Audio.RECORDING_OPTION_IOS_OUTPUT_FORMAT_LINEARPCM,
-          sampleRate: 16000,
-          numberOfChannels: 1,
-          bitRate: 128000,
-          linearPCMBitDepth: 16,
-          linearPCMIsBigEndian: false,
-          linearPCMIsFloat: false,
-        },
-        web: {},
-      });
+      await recording.prepareToRecordAsync(buildRecordingOptions(Audio));
       await recording.startAsync();
     } catch (err) {
-      throw createErrorObject('AUDIO_ERROR', 'Failed to start recording', err);
+      throw createErrorObject('AUDIO_ERROR', `Failed to start recording: ${err.message}`, err);
     }
 
     this._recording = recording;
@@ -68,16 +81,16 @@ class RNAudioRecorder {
 
     if (typeof onLevelChange === 'function') {
       this._levelInterval = setInterval(async () => {
-        if (!this._isRecording) return;
+        if (!this._isRecording || !this._recording) return;
         try {
           const status = await this._recording.getStatusAsync();
           if (status.isRecording && status.metering != null) {
-            // metering is in dBFS (-160 to 0), normalize to 0-1
-            const level = Math.max(0, (status.metering + 160) / 160);
+            // metering is dBFS (-160 to 0) — normalize to 0–1
+            const level = Math.max(0, Math.min(1, (status.metering + 60) / 60));
             onLevelChange(level);
           }
         } catch (_) {}
-      }, 33); // ~30fps
+      }, 33); // ~30 fps
     }
   }
 
@@ -92,13 +105,13 @@ class RNAudioRecorder {
     try {
       await this._recording.stopAndUnloadAsync();
     } catch (err) {
-      throw createErrorObject('AUDIO_ERROR', 'Failed to stop recording', err);
+      throw createErrorObject('AUDIO_ERROR', `Failed to stop recording: ${err.message}`, err);
     }
 
     const uri = this._recording.getURI();
     this._isRecording = false;
     this._recording = null;
-    return uri;
+    return uri; // file:// URI consumed by api-client
   }
 
   isRecording() {

@@ -2,13 +2,20 @@
 
 class IntentHandler {
   constructor() {
-    this._intentCb = null;
+    // Intent callbacks are an array so global (_layout) + screen-level handlers coexist.
+    this._intentCbs = [];
+    // Loading and error are single-slot — only the active UI component needs them.
     this._errorCb = null;
     this._loadingCb = null;
   }
 
   registerIntentCallback(fn) {
-    this._intentCb = fn;
+    this._intentCbs.push(fn);
+  }
+
+  // Remove a previously registered intent callback (used by screen useEffect cleanup).
+  unregisterIntentCallback(fn) {
+    this._intentCbs = this._intentCbs.filter((cb) => cb !== fn);
   }
 
   registerErrorCallback(fn) {
@@ -20,8 +27,8 @@ class IntentHandler {
   }
 
   fireIntent(intent) {
-    if (typeof this._intentCb === 'function') {
-      Promise.resolve().then(() => this._intentCb(intent)).catch(() => {});
+    for (const cb of this._intentCbs.slice()) {
+      Promise.resolve().then(() => cb(intent)).catch(() => {});
     }
   }
 

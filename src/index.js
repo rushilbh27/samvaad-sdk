@@ -1,5 +1,10 @@
 'use strict';
 
+// Hoist React require to module level so Metro's static bundler can resolve it.
+// Wrapped in try-catch so the SDK still loads in non-React environments (Node, tests).
+let _React = null;
+try { _React = require('react'); } catch (_) {}
+
 const { IntentHandler } = require('./intent-handler');
 const { ClarificationUI } = require('./clarification-ui');
 const { postAudioToAPI } = require('./api-client');
@@ -198,8 +203,88 @@ class VoiceSDKClass {
   getConfig() {
     return this._config;
   }
+
+  // Removes a previously registered intent callback (used by screen-level useEffect cleanups).
+  offIntent(callback) {
+    this._handler.unregisterIntentCallback(callback);
+  }
 }
 
 const VoiceSDK = new VoiceSDKClass();
 
-module.exports = { VoiceSDK, VoiceSDKClass };
+// ---------------------------------------------------------------------------
+// useVoice — React hook that wires the SDK's lifecycle into component state.
+// Handles loading/error states for mic button UI. Registers an intent callback
+// that is cleaned up when the component unmounts.
+// ---------------------------------------------------------------------------
+function useVoice(onIntent) {
+  if (!_React) throw new Error('useVoice requires React to be installed');
+  const { useState, useEffect, useCallback, useRef } = _React;
+
+  const [isRecording, setIsRecording] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [error, setError] = useState(null);
+  const [level, setLevel] = useState(0);
+
+  // Keep the caller's onIntent reference stable across re-renders
+  const onIntentRef = useRef(onIntent);
+  useEffect(() => { onIntentRef.current = onIntent; }, [onIntent]);
+
+  useEffect(() => {
+    // Register loading and error callbacks (single-slot — replaces any previous)
+    VoiceSDK.onLoading((state) => {
+      if (state === 'recording') {
+        setIsRecording(true);
+        setIsProcessing(false);
+        setError(null);
+      } else if (state === 'processing') {
+        setIsRecording(false);
+        setIsProcessing(true);
+      }
+    });
+
+    VoiceSDK.onError((err) => {
+      setError(err);
+      setIsRecording(false);
+      setIsProcessing(false);
+    });
+
+    // Register intent callback — additive, cleaned up on unmount
+    const intentCb = (intent) => {
+      setIsProcessing(false);
+      if (typeof onIntentRef.current === 'function') {
+        onIntentRef.current(intent);
+      }
+    };
+    VoiceSDK.onIntent(intentCb);
+
+    return () => {
+      VoiceSDK.offIntent(intentCb);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const startRecording = useCallback(async () => {
+    setError(null);
+    setLevel(0);
+    try {
+      await VoiceSDK.startRecording((lvl) => setLevel(lvl));
+    } catch (_) {
+      // error already fired via onError callback registered above
+      setIsRecording(false);
+    }
+  }, []);
+
+  const stopAndProcess = useCallback(async () => {
+    try {
+      await VoiceSDK.stopRecordingAndProcess();
+    } catch (_) {
+      // error already fired via onError callback registered above
+    } finally {
+      setIsProcessing(false);
+    }
+  }, []);
+
+  return { isRecording, isProcessing, error, level, startRecording, stopAndProcess };
+}
+
+module.exports = { VoiceSDK, VoiceSDKClass, useVoice };
