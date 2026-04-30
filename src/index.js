@@ -1,9 +1,17 @@
 'use strict';
 
-// Hoist React require to module level so Metro's static bundler can resolve it.
-// Wrapped in try-catch so the SDK still loads in non-React environments (Node, tests).
+// React is a peer dependency — load it lazily so the SDK still imports in
+// non-React environments (Node.js, tests, server-side).
+// In Metro/webpack bundlers the require() is resolved at bundle time, so this
+// works as long as the host app has React in its own node_modules AND the
+// bundler is configured to resolve peer deps from the host (see metro.config.js
+// extraNodeModules for local `file:` development).
 let _React = null;
-try { _React = require('react'); } catch (_) {}
+function _getReact() {
+  if (_React) return _React;
+  try { _React = require('react'); } catch (_) {}
+  return _React;
+}
 
 const { IntentHandler } = require('./intent-handler');
 const { ClarificationUI } = require('./clarification-ui');
@@ -75,6 +83,13 @@ class VoiceSDKClass {
       timeout: config.timeout != null ? config.timeout : 30000,
     };
     this._recorder = null;
+  }
+
+  // Allow callers to supply a custom recorder (e.g. a fixed web recorder
+  // during local development, or a mock in tests).  Replaces whatever
+  // the SDK would have created on the next startRecording() call.
+  setRecorder(recorder) {
+    this._recorder = recorder;
   }
 
   onIntent(callback) {
@@ -218,8 +233,9 @@ const VoiceSDK = new VoiceSDKClass();
 // that is cleaned up when the component unmounts.
 // ---------------------------------------------------------------------------
 function useVoice(onIntent) {
-  if (!_React) throw new Error('useVoice requires React to be installed');
-  const { useState, useEffect, useCallback, useRef } = _React;
+  const React = _getReact();
+  if (!React) throw new Error('useVoice requires React. Install react and ensure your bundler resolves it from the host project.');
+  const { useState, useEffect, useCallback, useRef } = React;
 
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
