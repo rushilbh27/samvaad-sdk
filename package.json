@@ -16,8 +16,14 @@
     "react-native": ">=0.60"
   },
   "peerDependenciesMeta": {
-    "react": { "optional": true },
-    "react-native": { "optional": true }
+    "react": {
+      "optional": true
+    },
+    "react-native": {
+      "optional": true
+    }
   },
-  "devDependencies": {}
+  "dependencies": {
+    "expo-av": "^16.0.8"
+  }
 }
