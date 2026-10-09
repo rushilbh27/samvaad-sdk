@@ -2,6 +2,14 @@
 
 Samvaad — voice-to-intent SDK for React Native and Web. Hold a button, speak a command in Hindi/Hinglish/English, get structured intent JSON.
 
+## About
+
+Samvaad lets field workforce apps take Hindi and Hinglish voice input in about ten lines of code: workers hold a button and speak, and your app gets back a structured order or action, no forms needed.
+
+## Backend (bring your own keys)
+
+The SDK talks to [samvaad-api](https://github.com/rushilbh27/samvaad-api), which you deploy yourself with your own Sarvam and Anthropic keys. There is no hosted service, so you control the keys and the bill.
+
 ## Install
 
 ```bash
@@ -15,8 +23,8 @@ import { VoiceSDK, VoiceButton } from '@sociovate/samvaad'
 
 // 1. Init once at app startup
 VoiceSDK.init({
-  apiKey: 'sk_test_...',
-  apiUrl: 'https://your-samvaad-api.railway.app',
+  apiKey: 'your-api-key', // the API_KEY you set on your samvaad-api server
+  apiUrl: 'https://your-samvaad-api.example.com', // your own deployed samvaad-api
   language: 'hinglish',
   intents: [
     {
